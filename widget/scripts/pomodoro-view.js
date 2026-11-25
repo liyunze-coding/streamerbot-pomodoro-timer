@@ -89,16 +89,24 @@ function getRemainingMs(currentState) {
 function render() {
 	const displayState = state ?? getReadyState();
 
-	timerEl.textContent = formatTime(getRemainingMs(displayState));
+	timerEl.textContent = displayState.flow
+		? (phaseLabels.flow ?? "Flow")
+		: formatTime(getRemainingMs(displayState));
 
 	let label = phaseLabels[displayState.phase] ?? displayState.phase;
-	if (displayState.paused && displayState.running) {
+	if (displayState.paused && displayState.running && !displayState.flow) {
 		label += " (Paused)";
 	}
 
 	phaseEl.textContent = label;
 	countEl.textContent = `Session ${displayState.pomodoro}/${displayState.totalPomodoros}`;
 	document.body.dataset.phase = displayState.phase;
+
+	if (displayState.flow) {
+		document.body.dataset.flow = "true";
+	} else {
+		delete document.body.dataset.flow;
+	}
 
 	if (displayState.paused) {
 		document.body.dataset.paused = "true";

@@ -13,6 +13,7 @@ const configs = (function () {
 		break: "Break",
 		longBreak: "Long Break",
 		finished: "Done",
+		flow: "Flow", // shown while in flow mode (!timer flow)
 	};
 
 	const sounds = {

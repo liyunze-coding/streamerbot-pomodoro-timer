@@ -83,6 +83,7 @@ public class PomodoroEngine
     private PomodoroPhase phase = PomodoroPhase.Work;
     private int currentPomodoro = 0; // 1-based once running
     private bool paused = false;
+    private bool flow = false;
     private DateTime phaseEndsAt = DateTime.MinValue;
     private DateTime phaseStartedAtUtc = DateTime.MinValue;
     private double remainingMsAtPause = 0;
@@ -118,6 +119,7 @@ public class PomodoroEngine
             config = newConfig;
             currentPomodoro = 1;
             paused = false;
+            flow = false;
             EnterPhase(PomodoroPhase.Work);
             broadcast("start", GetSnapshot());
             RaisePendingPhaseEvent();
@@ -151,9 +153,55 @@ public class PomodoroEngine
             if (!paused)
                 return new PomodoroResponse(false, "❌ The timer is not paused.");
             paused = false;
+            flow = false;
             ScheduleTimer(remainingMsAtPause);
             broadcast("resume", GetSnapshot());
             return new PomodoroResponse(true, $"▶️ Timer resumed! {FormatRemaining(remainingMsAtPause)} left in {PhaseLabel(phase)}.");
+        }
+    }
+
+    // Flow pauses the session and shows the flow label until !timer pomo.
+    public PomodoroResponse Flow()
+    {
+        lock (stateLock)
+        {
+            if (flow)
+                return new PomodoroResponse(false, "❌ Already in flow mode. Use !timer pomo to continue the pomodoro.");
+            if (!IsActive())
+            {
+                flow = true;
+                broadcast("flow", GetSnapshot());
+                return new PomodoroResponse(true, "🌊 Flow mode on! Use !timer pomo to leave flow mode.");
+            }
+            if (!paused)
+            {
+                paused = true;
+                remainingMsAtPause = Math.Max(0, (phaseEndsAt - DateTime.UtcNow).TotalMilliseconds);
+                phaseEndsAt = DateTime.MinValue;
+                EnsureStatusTick();
+            }
+            flow = true;
+            broadcast("flow", GetSnapshot());
+            return new PomodoroResponse(true, $"🌊 Flow mode on! Pomodoro paused with {FormatRemaining(remainingMsAtPause)} left in {PhaseLabel(phase)}. Use !timer pomo to continue.");
+        }
+    }
+
+    public PomodoroResponse Pomo()
+    {
+        lock (stateLock)
+        {
+            if (!flow)
+                return new PomodoroResponse(false, "❌ Not in flow mode.");
+            flow = false;
+            if (!IsActive())
+            {
+                broadcast("pomo", GetSnapshot());
+                return new PomodoroResponse(true, "🍅 Flow mode off.");
+            }
+            paused = false;
+            ScheduleTimer(remainingMsAtPause);
+            broadcast("pomo", GetSnapshot());
+            return new PomodoroResponse(true, $"🍅 Back to the pomodoro! {FormatRemaining(remainingMsAtPause)} left in {PhaseLabel(phase)}.");
         }
     }
 
@@ -434,6 +482,7 @@ public class PomodoroEngine
         phase = PomodoroPhase.Work;
         currentPomodoro = 0;
         paused = false;
+        flow = false;
         phaseEndsAt = DateTime.MinValue;
         phaseStartedAtUtc = DateTime.MinValue;
         currentPhaseDurationMs = GetPhaseDurationMs(PomodoroPhase.Work);
@@ -447,6 +496,7 @@ public class PomodoroEngine
         // can run from inside that callback.
         phase = PomodoroPhase.Finished;
         paused = false;
+        flow = false;
         phaseEndsAt = DateTime.MinValue;
         phaseStartedAtUtc = DateTime.UtcNow;
         currentPhaseDurationMs = 0;
@@ -587,6 +637,7 @@ public class PomodoroEngine
             pomodoro = currentPomodoro,
             totalPomodoros = config.TotalPomodoros,
             paused = paused,
+            flow = flow,
             running = IsActive(),
             // epoch ms the current phase ends at; null while paused/inactive (use remainingMs instead)
             endsAt = (!paused && IsActive()) ? (long?)new DateTimeOffset(phaseEndsAt).ToUnixTimeMilliseconds() : null,
@@ -930,6 +981,20 @@ public class CPHInline
     public bool ResumeCommand()
     {
         var response = engine.Resume();
+        Respond(response.Message);
+        return response.Success;
+    }
+
+    public bool FlowCommand()
+    {
+        var response = engine.Flow();
+        Respond(response.Message);
+        return response.Success;
+    }
+
+    public bool PomoCommand()
+    {
+        var response = engine.Pomo();
         Respond(response.Message);
         return response.Success;
     }
