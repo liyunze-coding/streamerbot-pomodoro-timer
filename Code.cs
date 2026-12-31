@@ -5,6 +5,7 @@
 //
 // For more details, see https://www.gnu.org/licenses/gpl-3.0.en.html.
 using System;
+using System.Collections.Generic;
 using Newtonsoft.Json;
 
 #region Configuration
@@ -26,19 +27,11 @@ public class PomodoroConfig
     public string LongBreakSoundFilePath = "";
     public string EndSoundFilePath = "";
 
-    // Streamer.bot actions run on phase transitions (leave empty to skip)
-    public string WorkStartActionId = "3631a33a-25d7-46fb-a134-5b2ba18ccc13";
-    public string BreakStartActionId = "58fdf247-faab-40c9-8651-0f8650801913";
-    public string LongBreakStartActionId = "22aef312-66d1-4579-bc73-e6eb59743d5c";
-    public string TimerEndActionId = "49398044-2fdb-40b8-a953-cec60c22cce2";
-
     // Pre-work-end ad break (fires once per work phase when remaining time crosses the threshold)
     public bool EnablePreWorkEndAds = true;
     public int AdDurationSeconds = 180; // 30, 60, 90, 120, 150, or 180
-    public string PreWorkEndActionId = "b8b06b77-5348-4c60-9699-093f3b26cc5c";
-    public string PreBreakEndActionId = "e6d6ce65-db6c-4970-8e9e-ed3afb19c489";
 
-    // Pre-break-end action (fires once per break / long break phase)
+    // Pre-break-end warning (fires once per break / long break phase)
     public int PreBreakEndWarningSeconds = 30;
 }
 
@@ -620,6 +613,29 @@ public class PomodoroEngine
 #region State Snapshot
     public PomodoroConfig GetConfig() => config;
 
+    public Dictionary<string, object> GetTriggerArgs()
+    {
+        lock (stateLock)
+        {
+            return new Dictionary<string, object>
+            {
+                { "phase", PhaseKey(phase) },
+                { "phaseLabel", PhaseLabel(phase) },
+                { "pomodoro", currentPomodoro },
+                { "totalPomodoros", config.TotalPomodoros },
+                { "paused", paused },
+                { "flow", flow },
+                { "running", IsActive() },
+                { "remainingMs", (long)GetRemainingMs() },
+                { "workMinutes", config.WorkMinutes },
+                { "breakMinutes", config.BreakMinutes },
+                { "longBreakMinutes", config.LongBreakMinutes },
+                { "adDurationSeconds", config.AdDurationSeconds },
+                { "preBreakEndWarningSeconds", config.PreBreakEndWarningSeconds },
+            };
+        }
+    }
+
     public object GetSnapshot()
     {
         double remainingMs;
@@ -698,6 +714,20 @@ public class PomodoroEngine
 public class CPHInline
 {
     private const string TimerStatusGlobalVar = "timer-status";
+    private static readonly string[] CustomTriggerCategories = { "RythonDev", "Pomodoro Timer" };
+
+    private const string TriggerWorkStarted = "rythonPomodoroWorkStarted";
+    private const string TriggerBreakStarted = "rythonPomodoroBreakStarted";
+    private const string TriggerLongBreakStarted = "rythonPomodoroLongBreakStarted";
+    private const string TriggerTimerEnded = "rythonPomodoroTimerEnded";
+    private const string TriggerPreWorkEnd = "rythonPomodoroPreWorkEnd";
+    private const string TriggerPreBreakEnd = "rythonPomodoroPreBreakEnd";
+    private const string TriggerPaused = "rythonPomodoroPaused";
+    private const string TriggerResumed = "rythonPomodoroResumed";
+    private const string TriggerStopped = "rythonPomodoroStopped";
+    private const string TriggerFlowStarted = "rythonPomodoroFlowStarted";
+    private const string TriggerFlowEnded = "rythonPomodoroFlowEnded";
+
     private static PomodoroEngine engine;
     private static readonly object initLock = new object();
     public void Init()
@@ -708,8 +738,36 @@ public class CPHInline
                 engine = new PomodoroEngine(Broadcast, PersistTimerStatus, OnWorkStart, OnBreakStart, OnLongBreakStart, OnTimerEnd, OnPreWorkEnd, OnPreBreakEnd);
         }
 
+        RegisterCustomTriggers();
+
         // Recreate timer-status if it was deleted from Streamer.bot globals.
         EnsureTimerStatusGlobal(engine.GetSnapshot());
+    }
+
+    private void RegisterCustomTriggers()
+    {
+        CPH.RegisterCustomTrigger("Pomodoro Work Started", TriggerWorkStarted, CustomTriggerCategories);
+        CPH.RegisterCustomTrigger("Pomodoro Break Started", TriggerBreakStarted, CustomTriggerCategories);
+        CPH.RegisterCustomTrigger("Pomodoro Long Break Started", TriggerLongBreakStarted, CustomTriggerCategories);
+        CPH.RegisterCustomTrigger("Pomodoro Timer Ended", TriggerTimerEnded, CustomTriggerCategories);
+        CPH.RegisterCustomTrigger("Pomodoro Pre-Work End", TriggerPreWorkEnd, CustomTriggerCategories);
+        CPH.RegisterCustomTrigger("Pomodoro Pre-Break End", TriggerPreBreakEnd, CustomTriggerCategories);
+        CPH.RegisterCustomTrigger("Pomodoro Paused", TriggerPaused, CustomTriggerCategories);
+        CPH.RegisterCustomTrigger("Pomodoro Resumed", TriggerResumed, CustomTriggerCategories);
+        CPH.RegisterCustomTrigger("Pomodoro Stopped", TriggerStopped, CustomTriggerCategories);
+        CPH.RegisterCustomTrigger("Pomodoro Flow Started", TriggerFlowStarted, CustomTriggerCategories);
+        CPH.RegisterCustomTrigger("Pomodoro Flow Ended", TriggerFlowEnded, CustomTriggerCategories);
+    }
+
+    private void TriggerCustomEvent(string eventName, Dictionary<string, object> extraArgs = null)
+    {
+        var args = engine.GetTriggerArgs();
+        if (extraArgs != null)
+        {
+            foreach (var kvp in extraArgs)
+                args[kvp.Key] = kvp.Value;
+        }
+        CPH.TriggerCodeEvent(eventName, args);
     }
 
 #region Events
@@ -721,9 +779,8 @@ public class CPHInline
         {
             CPH.PlaySound(config.WorkSoundFilePath);
         }
-        
-        if (!string.IsNullOrWhiteSpace(config.WorkStartActionId))
-            CPH.RunActionById(config.WorkStartActionId);
+
+        TriggerCustomEvent(TriggerWorkStarted);
     }
 
     // Fired when a regular break starts.
@@ -734,10 +791,8 @@ public class CPHInline
         {
             CPH.PlaySound(config.BreakSoundFilePath);
         }
-            
 
-        if (!string.IsNullOrWhiteSpace(config.BreakStartActionId))
-            CPH.RunActionById(config.BreakStartActionId);
+        TriggerCustomEvent(TriggerBreakStarted);
     }
 
     // Fired when a long break starts.
@@ -749,8 +804,7 @@ public class CPHInline
             CPH.PlaySound(config.LongBreakSoundFilePath);
         }
 
-        if (!string.IsNullOrWhiteSpace(config.LongBreakStartActionId))
-            CPH.RunActionById(config.LongBreakStartActionId);
+        TriggerCustomEvent(TriggerLongBreakStarted);
     }
 
     // Fired when the full pomodoro run completes (all pomodoros done).
@@ -762,30 +816,23 @@ public class CPHInline
             CPH.PlaySound(config.EndSoundFilePath);
         }
 
-        if (!string.IsNullOrWhiteSpace(config.TimerEndActionId))
-            CPH.RunActionById(config.TimerEndActionId);
+        TriggerCustomEvent(TriggerTimerEnded);
     }
 
     // Fired once per work phase when remaining time crosses ad duration.
-    // Streamer.bot action receives adDurationSeconds (30–180, step 30).
+    // Custom trigger receives adDurationSeconds (30–180, step 30).
     private void OnPreWorkEnd(int adDurationSeconds)
     {
-        var config = engine.GetConfig();
-        if (string.IsNullOrWhiteSpace(config.PreWorkEndActionId))
-            return;
-
-        CPH.SetArgument("adDurationSeconds", adDurationSeconds);
-        CPH.RunActionById(config.PreWorkEndActionId);
+        TriggerCustomEvent(TriggerPreWorkEnd, new Dictionary<string, object>
+        {
+            { "adDurationSeconds", adDurationSeconds }
+        });
     }
 
     // Fired once per break phase when remaining time crosses preBreakEndWarningSeconds.
     private void OnPreBreakEnd()
     {
-        var config = engine.GetConfig();
-        
-        if (string.IsNullOrWhiteSpace(config.PreBreakEndActionId))
-            return;
-        CPH.RunActionById(config.PreBreakEndActionId);
+        TriggerCustomEvent(TriggerPreBreakEnd);
     }
 #endregion
 #region Platform Helpers
@@ -798,6 +845,25 @@ public class CPHInline
     {
         CPH.WebsocketBroadcastJson(SerializeTimerStatus(eventName, state));
         EnsureTimerStatusGlobal(state);
+
+        switch (eventName)
+        {
+            case "pause":
+                TriggerCustomEvent(TriggerPaused);
+                break;
+            case "resume":
+                TriggerCustomEvent(TriggerResumed);
+                break;
+            case "stop":
+                TriggerCustomEvent(TriggerStopped);
+                break;
+            case "flow":
+                TriggerCustomEvent(TriggerFlowStarted);
+                break;
+            case "pomo":
+                TriggerCustomEvent(TriggerFlowEnded);
+                break;
+        }
     }
 
     private void PersistTimerStatus(object state)
@@ -813,9 +879,7 @@ public class CPHInline
     // Reads configuration from action arguments, falling back to PomodoroConfig defaults.
     // Set these as arguments on the Streamer.bot action to configure:
     //   workMinutes, breakMinutes, longBreakMinutes, longBreakEvery, totalPomodoros, noLastBreak,
-    //   enablePreWorkEndAds, adDurationSeconds, PreWorkEndActionId, PreBreakEndActionId,
-    //   preBreakEndWarningSeconds, WorkStartActionId, BreakStartActionId,
-    //   LongBreakStartActionId, TimerEndActionId
+    //   enablePreWorkEndAds, adDurationSeconds, preBreakEndWarningSeconds
     private static PomodoroConfig CopyConfig(PomodoroConfig source)
     {
         return new PomodoroConfig
@@ -831,14 +895,8 @@ public class CPHInline
             BreakSoundFilePath = source.BreakSoundFilePath,
             LongBreakSoundFilePath = source.LongBreakSoundFilePath,
             EndSoundFilePath = source.EndSoundFilePath,
-            WorkStartActionId = source.WorkStartActionId,
-            BreakStartActionId = source.BreakStartActionId,
-            LongBreakStartActionId = source.LongBreakStartActionId,
-            TimerEndActionId = source.TimerEndActionId,
             EnablePreWorkEndAds = source.EnablePreWorkEndAds,
             AdDurationSeconds = source.AdDurationSeconds,
-            PreWorkEndActionId = source.PreWorkEndActionId,
-            PreBreakEndActionId = source.PreBreakEndActionId,
             PreBreakEndWarningSeconds = source.PreBreakEndWarningSeconds,
         };
     }
@@ -870,18 +928,6 @@ public class CPHInline
             config.EnablePreWorkEndAds = preWorkAds;
         if (CPH.TryGetArg("adDurationSeconds", out string adDurationSeconds) && int.TryParse(adDurationSeconds, out int adSeconds))
             config.AdDurationSeconds = NormalizeAdDurationSeconds(adSeconds);
-        if (CPH.TryGetArg("PreWorkEndActionId", out string PreWorkEndActionId) && !string.IsNullOrWhiteSpace(PreWorkEndActionId))
-            config.PreWorkEndActionId = PreWorkEndActionId;
-        if (CPH.TryGetArg("PreBreakEndActionId", out string preBreakEndActionId) && !string.IsNullOrWhiteSpace(preBreakEndActionId))
-            config.PreBreakEndActionId = preBreakEndActionId;
-        if (CPH.TryGetArg("WorkStartActionId", out string workStartActionId) && !string.IsNullOrWhiteSpace(workStartActionId))
-            config.WorkStartActionId = workStartActionId;
-        if (CPH.TryGetArg("BreakStartActionId", out string breakStartActionId) && !string.IsNullOrWhiteSpace(breakStartActionId))
-            config.BreakStartActionId = breakStartActionId;
-        if (CPH.TryGetArg("LongBreakStartActionId", out string longBreakStartActionId) && !string.IsNullOrWhiteSpace(longBreakStartActionId))
-            config.LongBreakStartActionId = longBreakStartActionId;
-        if (CPH.TryGetArg("TimerEndActionId", out string timerEndActionId) && !string.IsNullOrWhiteSpace(timerEndActionId))
-            config.TimerEndActionId = timerEndActionId;
         if (CPH.TryGetArg("preBreakEndWarningSeconds", out string preBreakEndWarningSeconds) && int.TryParse(preBreakEndWarningSeconds, out int warnSeconds) && warnSeconds >= 0)
             config.PreBreakEndWarningSeconds = warnSeconds;
         return config;
